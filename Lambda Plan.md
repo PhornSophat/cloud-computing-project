@@ -43,7 +43,7 @@ Our web app retrieves data from given web URLs for job opportunities, upskilling
 
 ## 4. Event flow
 
-![Event flow for the first function](images/01-event-flow.png)
+![Event flow for the first function](01-Lambda_Plan.png)
 
 ## 5. Test plan
 
