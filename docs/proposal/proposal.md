@@ -118,14 +118,14 @@ The table below summarizes expected monthly baseline pricing in `us-east-1` for 
 
 | Resource | Planned Lab Sizing | Est. 24/7 Monthly Cost (USD) | Learner Lab Cost-Control Strategy |
 |---|---|---|---|
-| **Backend API + Worker + Search Compute** | 2x `t3.micro` (API across 2 AZs) + 1x `t3.small` (Search/Crawler) or Fargate equivalent | ~$25–$35 / mo | `terraform destroy` at the end of every work session |
-| **Application Load Balancer (ALB)** | 1 ALB, minimal LCU traffic | ~$16–$18 / mo | Destroyed between sessions via Terraform |
-| **Amazon RDS (PostgreSQL 15)** | `db.t3.micro`, Single-AZ, 20 GB gp3 | ~$13–$15 / mo | Destroyed between sessions; recreate from Alembic migrations |
-| **NAT Gateway** | 1 NAT Gateway (outbound crawl & AWS APIs) | ~$32–$35 / mo | **Largest hourly cost driver** — destroy immediately after testing |
-| **AWS Lambda (`team12-cv-skill-extractor`)** | `256 MB`, `350 ms` avg, 500–5,000 CVs/mo | **$0.00 / mo** (`~$0.02/mo` post-Free Tier) | Covered by AWS Free Tier (1M requests + 400,000 GB-s) |
-| **Amazon S3 + CloudFront + CloudWatch** | `< 1 GB` storage, pilot traffic, PII-free logs | ~$0–$2 / mo | 1-day S3 lifecycle rule on `incoming/` prevents stale storage |
-| **Total (if left running 24/7)** | — | **~$86–$105 / mo** | **Exceeds $50 Lab budget if left idle** |
-| **Actual Expected Spend (Session-Managed)** | ~2–4 hours per dev/demo session with Terraform teardown | **< $15–$20 total across semester** | Safely within the **$50 AWS Academy Learner Lab** quota |
+| **Backend API + Worker + Search Compute** | 2x `t3.micro` (`$15.18`) + 1x `t3.small` (`$15.18`) On-Demand | **$30.36 / mo** | `terraform destroy` at the end of every work session |
+| **Application Load Balancer (`team12-alb`)** | 1 ALB with baseline LCU traffic | **$22.27 / mo** | Destroyed between sessions via Terraform |
+| **Amazon RDS (`team12-db`, PostgreSQL)** | `db.t3.micro`, Single-AZ, 20 GB gp3 | **$55.59 / mo** | Destroyed between sessions; recreate from Alembic migrations |
+| **NAT Gateway (`team12-nat`)** | 1 NAT Gateway + 10 GB/mo processed | **$33.30 / mo** | **Largest hourly cost driver** — destroy immediately after testing |
+| **AWS Lambda (`team12-cv-skill-extractor`)** | `256 MB`, `350 ms` avg, 5,000 CVs/mo | **$0.00 / mo** | Covered by AWS Free Tier (1M requests + 400,000 GB-s) |
+| **Amazon S3 (`team12-web`, `team12-cv-uploads`)** | `1 GB` Standard, 20,000 requests/mo | **$0.08 / mo** | 1-day S3 lifecycle rule on `incoming/` prevents stale storage |
+| **Total (if left running 24/7)** | — | **$141.60 / mo** | **Exceeds $50 Lab budget if left idle** |
+| **Actual Expected Spend (Session-Managed)** | ~2–4 hours per dev/demo session with Terraform teardown | **< $20–$25 total across semester** | Safely within the **$50 AWS Academy Learner Lab** quota |
 
 ### 5.2.1 Pricing Assumptions (`us-east-1`, On-Demand)
 
@@ -162,7 +162,7 @@ The table below summarizes expected monthly baseline pricing in `us-east-1` for 
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| **AWS Academy Learner Lab $50 quota exhaustion** | Running NAT Gateway, ALB, EC2, and RDS 24/7 (`~$86–$105/mo`) would deplete credits mid-semester | Define 100% of resources in Terraform, enforce `terraform destroy` after every session, tag all resources (`Team=team12`), and verify billing before/after labs |
+| **AWS Academy Learner Lab $50 quota exhaustion** | Running NAT Gateway, ALB, EC2, and RDS 24/7 (`$141.60/mo`) would deplete credits mid-semester | Define 100% of resources in Terraform, enforce `terraform destroy` after every session, tag all resources (`Team=team12`), and verify billing before/after labs |
 | **Learner Lab IAM & service restrictions** | Custom IAM role creation and Route 53/Amplify hosting may be blocked in Lab accounts | Use the pre-existing `LabRole` for compute/Lambda execution and serve the frontend via **`team12-web`** (S3) + **CloudFront** with default DNS fallback |
 | **CV PII exposure or S3-to-Lambda recursion loop** | Retaining student PDFs or re-triggering Lambda on `.json` writes could violate privacy or spike invocations | Parse PDFs in memory only, delete raw files in `finally:`, enforce a 1-day `incoming/` lifecycle TTL + Block Public Access, log PII-free summaries, and apply a 4-layer anti-recursion guard (`incoming/`, `.pdf`, `Put` only, code guard) |
 | **Multi-AZ private networking & search sync drift** | Misconfigured Security Groups or container restarts can cause 502 errors or stale Meilisearch results | Validate ALB target health and Security Group rules across `us-east-1a`/`us-east-1b`, run Alembic migrations on startup, and keep a Meilisearch reindex script ready until Phase 2 SQS `team12-search-indexer` |
