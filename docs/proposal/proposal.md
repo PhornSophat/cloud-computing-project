@@ -59,33 +59,31 @@ From our [Lambda Plan](../lambda/lambda-plan.md) event inventory and Capstone st
 
 ## 3. Cloud Architecture
 
-### 3.1 Archboard Link & Architecture Diagram
+### 3.1 Architecture Diagram
 
-- **Archboard Read-Only URL:** <!-- TODO: Replace with Archboard Share -> Create read-only link URL --> [Archboard Diagram (Read-Only Link)](https://TODO-PASTE-ARCHBOARD-READ-ONLY-LINK)
-- **Exported Architecture Diagram (`docs/architecture/architecture.svg`):**
+[Explore the architecture in Archboard](YOUR_ARCHBOARD_SHARE_URL)
 
-![OpportunityHub AWS Architecture](../architecture/architecture.svg)
+![Architecture diagram](../architecture/architecture.svg)
 
-> **Note:** A complete SVG architecture diagram is currently saved at [architecture.svg](../architecture/architecture.svg). Before final submission, export the matching diagram from Archboard (**File → Export SVG picture**) to overwrite `docs/architecture/architecture.svg` and paste the Archboard **Share → Create read-only link** URL above. (The earlier draft UML diagram remains at [deployment-infrastructure.svg](../architecture/deployment-infrastructure.svg) for reference.)
+### 3.2 Tracing One User Action Through the Architecture
 
-### 3.2 Architecture Walkthrough by Layer
+**User Action: A student uploads a CV PDF for automatic skill extraction and profile matching.**
 
-1. **Edge & Frontend Delivery:**
-   - Users access the bilingual **Next.js 14** web UI from their browser.
-   - **Amazon CloudFront** delivers static frontend assets hosted in **Amazon S3** (or **Amplify Hosting** where permitted; in AWS Academy Learner Lab, **S3 + CloudFront** with default CloudFront/ALB DNS is used if Route 53 hosted zones or Amplify are restricted).
-2. **Custom VPC & Multi-AZ Networking (`us-east-1a`, `us-east-1b`):**
-   - **Public Subnets (2 AZs):** Host the **Internet Gateway**, **Application Load Balancer (ALB)**, and **NAT Gateway** (for private-subnet outbound crawls and AWS API access).
-   - **Private Subnets (2 AZs):** Host the **Backend API** (`api:8000`, >=2 instances/tasks across 2 AZs), **Crawler Worker** (`1 task`), **Meilisearch** (`http:7700`), and **Amazon RDS PostgreSQL 15** (`db:5432`).
-3. **Synchronous API & Data Tier:**
-   - Browser sends `HTTPS /api` requests to the **ALB**, which distributes traffic across the private **Backend API** instances/tasks on port `8000`.
-   - The Backend API reads/writes relational data in **RDS PostgreSQL** (`TCP:5432`) and executes sub-second faceted queries against **Meilisearch** (`HTTP:7700`).
-4. **Event-Driven Serverless Tier (`team12-cv-skill-extractor`):**
-   - Browser requests a short-lived presigned S3 `PUT` URL from FastAPI and uploads the CV PDF directly to `s3://team12-cv-uploads-<Account ID>/incoming/<user_id>/<upload_id>.pdf`, keeping 5 MB uploads off EC2/ECS memory.
-   - `s3:ObjectCreated:Put` (`Prefix: incoming/`, `Suffix: .pdf`) asynchronously invokes **`team12-cv-skill-extractor`**.
-   - Lambda extracts text in memory with `pypdf`, matches canonical skills, deletes the raw PDF in `finally:`, writes sanitized JSON to `processed/<user_id>/<upload_id>.json`, optionally sends an HMAC-SHA256 callback to FastAPI, and logs one PII-free summary line to **CloudWatch Logs**.
-5. **Security & Access Control:**
-   - Least-privilege Security Groups restrict `api:8000` to ALB traffic only, `db:5432` to Backend API and Crawler Worker only, and `http:7700` to Backend API only.
-   - Execution uses **`LabRole`** in AWS Academy Learner Lab (and a scoped least-privilege IAM role in production).
+1. **Frontend Delivery:** The student's browser loads the bilingual **Next.js 14** UI through **Amazon CloudFront**, served from the **`team12-web`** Amazon S3 bucket.
+2. **Presigned URL Request:** When the student selects a CV PDF (`<= 5 MB`), the browser sends `POST /api/v1/auth/cv/upload-url` (HTTPS with JWT) to **`team12-alb`** in the public subnets (`team12-public-a` / `team12-public-b`) of **`team12-vpc`**.
+3. **API Authorization:** **`team12-alb`** forwards the request (`HTTP:8000`) to a healthy FastAPI backend instance (**`team12-api-a`** in `team12-app-a` or **`team12-api-b`** in `team12-app-b`), which validates the user session against **`team12-db`** (Amazon RDS PostgreSQL 15, `TCP:5432`) and returns a short-lived presigned S3 `PUT` URL.
+4. **Direct Ephemeral Upload:** The browser uploads the PDF directly to **`team12-cv-uploads`** (`s3://team12-cv-uploads-<Account ID>/incoming/<user_id>/<upload_id>.pdf`), keeping large binary payloads off EC2/ECS memory.
+5. **Event Trigger:** Amazon S3 asynchronously invokes **`team12-cv-skill-extractor`** (AWS Lambda, Python 3.12, `256 MB`, `15 s`) via `s3:ObjectCreated:Put` (`Prefix: incoming/`, `Suffix: .pdf`).
+6. **In-Memory Extraction & Cleanup:** **`team12-cv-skill-extractor`** validates object size and the `%PDF-` header, extracts skills in memory (`pypdf`), deletes the raw PDF in `finally:`, writes zero-PII JSON to `processed/<user_id>/<upload_id>.json`, logs one PII-free summary metric to **Amazon CloudWatch Logs**, and optionally sends an HMAC-SHA256 webhook to FastAPI to persist `users.cv_skills` in **`team12-db`**.
+7. **Matched Opportunity Results:** When the student refreshes their dashboard, **`team12-api-a`/`b`** queries **`team12-search`** (Meilisearch v1.6, `HTTP:7700`) and **`team12-db`** to return ranked **`60/25/15`** matched opportunities.
+
+### 3.3 Architecture Layers & Security Boundaries
+
+- **Edge & Static UI:** **Amazon CloudFront** caches and serves **Next.js 14** static assets from **`team12-web`** (with **Amazon Route 53** optional; default CloudFront/ALB DNS used if Route 53 is restricted in Learner Lab).
+- **Custom VPC (`team12-vpc`, `us-east-1a` & `us-east-1b`):**
+  - **Public Subnets (`team12-public-a`, `team12-public-b`):** Host the **Internet Gateway**, **`team12-alb`**, and **NAT Gateway** for private-subnet outbound HTTPS crawls and AWS API calls.
+  - **Private Subnets (`team12-app-a`, `team12-app-b`):** Host **`team12-api-a`** and **`team12-api-b`** (`FastAPI`, `api:8000` across 2 AZs), **`team12-search`** (`Meilisearch v1.6`, `http:7700`), **`team12-crawler`** (`1 task`), and **`team12-db`** (`RDS PostgreSQL 15`, `db:5432`).
+- **Security Controls:** Least-privilege Security Groups restrict `api:8000` to **`team12-alb`** only, `db:5432` to **`team12-api-a`/`b`** and **`team12-crawler`** only, and `http:7700` to **`team12-api-a`/`b`** only. **`team12-cv-uploads`** enforces Block Public Access, a 1-day `incoming/` lifecycle expiration, and a 4-layer anti-recursion guard. Execution uses **`LabRole`** in AWS Academy Learner Lab (and a scoped IAM role in production).
 
 ---
 
@@ -112,8 +110,7 @@ From our [Lambda Plan](../lambda/lambda-plan.md) event inventory and Capstone st
 
 ### 5.1 AWS Pricing Calculator Screenshot
 
-<!-- TODO: Save your AWS Pricing Calculator screenshot to docs/proposal/images/cost-estimate.png -->
-![AWS Pricing Calculator Cost Estimate](./images/cost-estimate.png)
+![AWS Pricing Calculator Cost Estimate](./images/01-cost-estimate.png)
 
 ### 5.2 Estimated Monthly Baseline (`us-east-1`, On-Demand)
 
@@ -130,15 +127,13 @@ The table below summarizes expected monthly baseline pricing in `us-east-1` for 
 | **Total (if left running 24/7)** | — | **~$86–$105 / mo** | **Exceeds $50 Lab budget if left idle** |
 | **Actual Expected Spend (Session-Managed)** | ~2–4 hours per dev/demo session with Terraform teardown | **< $15–$20 total across semester** | Safely within the **$50 AWS Academy Learner Lab** quota |
 
-### 5.2.1 AWS Pricing Calculator Quick Input Reference (`us-east-1`)
+### 5.2.1 Pricing Assumptions (`us-east-1`, On-Demand)
 
-Use these exact inputs in [AWS Pricing Calculator](https://calculator.aws/#/) (`Region: US East (N. Virginia) us-east-1`) to generate the **View summary** screenshot saved at `docs/proposal/images/cost-estimate.png`:
-
-- **Elastic Load Balancing (ALB):** 1 Application Load Balancer (`us-east-1`).
-- **Amazon EC2 (API + Search/Crawler):** 2 × `t3.micro` (Backend API across 2 AZs) + 1 × `t3.small` (Meilisearch + Crawler Worker), Linux, On-Demand, `20–30 GB` EBS `gp3`.
-- **Amazon RDS for PostgreSQL:** 1 × `db.t3.micro`, Single-AZ, `20 GB` `gp3` storage.
+- **Elastic Load Balancing (`team12-alb`):** 1 Application Load Balancer (`us-east-1`).
+- **Amazon EC2 (Compute):** 2 × `t3.micro` (`team12-api-a`, `team12-api-b`) + 1 × `t3.small` (`team12-search` + `team12-crawler`), Linux, On-Demand, `20–30 GB` EBS `gp3`.
+- **Amazon RDS (`team12-db`):** 1 × `db.t3.micro` PostgreSQL 15, Single-AZ, `20 GB` `gp3` storage.
 - **Amazon VPC (NAT Gateway):** 1 NAT Gateway (`us-east-1`).
-- **Amazon S3:** `1 GB` standard storage + `20,000` PUT/GET/DELETE requests/month.
+- **Amazon S3 (`team12-web`, `team12-cv-uploads`):** `1 GB` standard storage + `20,000` PUT/GET/DELETE requests/month.
 - **AWS Lambda (`team12-cv-skill-extractor`):** `5,000` requests/month, `256 MB` memory, `350 ms` average duration (`x86_64`).
 
 ### 5.3 Budget Controls
@@ -163,10 +158,26 @@ Use these exact inputs in [AWS Pricing Calculator](https://calculator.aws/#/) (`
 
 ---
 
-## Pre-Submission Checklist
+## 7. Main Risks & Mitigations
 
-- [ ] Export the updated diagram from Archboard (**File → Export SVG picture**) as `docs/architecture/architecture.svg`.
-- [ ] Paste the Archboard **Share → Create read-only link** URL into Section 3.1 above.
-- [ ] Capture the AWS Pricing Calculator screenshot and save it at `docs/proposal/images/cost-estimate.png` (linked in Section 5.1).
-- [ ] Commit on a feature branch, open a Pull Request, have a teammate review, and merge into `main`.
-- [ ] Run **Check the repository** on the course portal and have the team leader submit once both `docs/proposal/proposal.md` and `docs/architecture/architecture.svg` show **Ready**.
+| Risk | Impact | Mitigation |
+|---|---|---|
+| **AWS Academy Learner Lab $50 quota exhaustion** | Running NAT Gateway, ALB, EC2, and RDS 24/7 (`~$86–$105/mo`) would deplete credits mid-semester | Define 100% of resources in Terraform, enforce `terraform destroy` after every session, tag all resources (`Team=team12`), and verify billing before/after labs |
+| **Learner Lab IAM & service restrictions** | Custom IAM role creation and Route 53/Amplify hosting may be blocked in Lab accounts | Use the pre-existing `LabRole` for compute/Lambda execution and serve the frontend via **`team12-web`** (S3) + **CloudFront** with default DNS fallback |
+| **CV PII exposure or S3-to-Lambda recursion loop** | Retaining student PDFs or re-triggering Lambda on `.json` writes could violate privacy or spike invocations | Parse PDFs in memory only, delete raw files in `finally:`, enforce a 1-day `incoming/` lifecycle TTL + Block Public Access, log PII-free summaries, and apply a 4-layer anti-recursion guard (`incoming/`, `.pdf`, `Put` only, code guard) |
+| **Multi-AZ private networking & search sync drift** | Misconfigured Security Groups or container restarts can cause 502 errors or stale Meilisearch results | Validate ALB target health and Security Group rules across `us-east-1a`/`us-east-1b`, run Alembic migrations on startup, and keep a Meilisearch reindex script ready until Phase 2 SQS `team12-search-indexer` |
+| **External job-site rate limiting or HTML changes** | Aggressive crawling or markup shifts can break ingestion or trigger IP blocks | Enforce `robots.txt` + `2.0 s` polite delay in **`team12-crawler`**, prefer structured RSS/Atom/JSON-LD feeds, and isolate failures per source |
+
+---
+
+## 8. Plan for the Next Milestone
+
+For the next milestone (Core Infrastructure Provisioning & MVP Deployment), the team will stand up the live AWS baseline via Terraform and verify end-to-end functionality across two Availability Zones:
+
+| Owner | Milestone 2 Deliverables |
+|---|---|
+| **Cheang Seyha (`e20221098`)** | Provision `team12-vpc` (2 AZs, `team12-public-a`/`b`, `team12-app-a`/`b`, IGW, NAT Gateway, Security Groups), `team12-alb`, Multi-AZ compute, and `team12-cv-skill-extractor` S3→Lambda pipeline in Terraform; verify clean `terraform apply` and `terraform destroy`. |
+| **Phorn Sophath** | Deploy `team12-db` (RDS PostgreSQL 15) with all 6 Alembic migrations and configure `team12-search` (Meilisearch v1.6) indexing and health verification. |
+| **Bunarith Soksim** | Wire FastAPI presigned S3 upload endpoint, optional HMAC callback persistence (`users.cv_skills`), and verify `60/25/15` match scoring against live RDS + Meilisearch. |
+| **Ty-168** | Deploy Next.js 14 frontend to `team12-web` (S3 + CloudFront), connect CV upload UI to the presigned S3 `PUT` flow, and verify `team12-crawler` outbound HTTPS crawl via the NAT Gateway. |
+| **Luy Lyhor** | Execute end-to-end QA and Lambda unit/security test matrix (`T1`–`T7`, `S1`–`S6`), verify Multi-AZ failover behavior, and update deployment/teardown guides via PR reviews. |
