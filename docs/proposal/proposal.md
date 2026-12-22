@@ -61,7 +61,7 @@ From our [Lambda Plan](../lambda/lambda-plan.md) event inventory and Capstone st
 
 ### 3.1 Architecture Diagram
 
-[Explore the architecture in Archboard](YOUR_ARCHBOARD_SHARE_URL)
+[Explore the architecture in Archboard](https://archboard.rathpisey.site/share/9xsDRQpsT0Naa58Iaqw5dw)
 
 ![Architecture diagram](../architecture/architecture.svg)
 
@@ -69,21 +69,21 @@ From our [Lambda Plan](../lambda/lambda-plan.md) event inventory and Capstone st
 
 **User Action: A student uploads a CV PDF for automatic skill extraction and profile matching.**
 
-1. **Frontend Delivery:** The student's browser loads the bilingual **Next.js 14** UI through **Amazon CloudFront**, served from the **`team12-web`** Amazon S3 bucket.
+1. **Frontend Delivery:** The student's browser loads the bilingual **Next.js 14** UI through **`team12-cdn`** (Amazon CloudFront), served from the **`team12-web`** Amazon S3 bucket.
 2. **Presigned URL Request:** When the student selects a CV PDF (`<= 5 MB`), the browser sends `POST /api/v1/auth/cv/upload-url` (HTTPS with JWT) to **`team12-alb`** in the public subnets (`team12-public-a` / `team12-public-b`) of **`team12-vpc`**.
 3. **API Authorization:** **`team12-alb`** forwards the request (`HTTP:8000`) to a healthy FastAPI backend instance (**`team12-api-a`** in `team12-app-a` or **`team12-api-b`** in `team12-app-b`), which validates the user session against **`team12-db`** (Amazon RDS PostgreSQL 15, `TCP:5432`) and returns a short-lived presigned S3 `PUT` URL.
 4. **Direct Ephemeral Upload:** The browser uploads the PDF directly to **`team12-cv-uploads`** (`s3://team12-cv-uploads-<Account ID>/incoming/<user_id>/<upload_id>.pdf`), keeping large binary payloads off EC2/ECS memory.
 5. **Event Trigger:** Amazon S3 asynchronously invokes **`team12-cv-skill-extractor`** (AWS Lambda, Python 3.12, `256 MB`, `15 s`) via `s3:ObjectCreated:Put` (`Prefix: incoming/`, `Suffix: .pdf`).
-6. **In-Memory Extraction & Cleanup:** **`team12-cv-skill-extractor`** validates object size and the `%PDF-` header, extracts skills in memory (`pypdf`), deletes the raw PDF in `finally:`, writes zero-PII JSON to `processed/<user_id>/<upload_id>.json`, logs one PII-free summary metric to **Amazon CloudWatch Logs**, and optionally sends an HMAC-SHA256 webhook to FastAPI to persist `users.cv_skills` in **`team12-db`**.
+6. **In-Memory Extraction & Cleanup:** **`team12-cv-skill-extractor`** validates object size and the `%PDF-` header, extracts skills in memory (`pypdf`), deletes the raw PDF in `finally:`, writes zero-PII JSON to `processed/<user_id>/<upload_id>.json`, logs one PII-free summary metric to **`team12-logs`** (**Amazon CloudWatch Logs**), and optionally sends an HMAC-SHA256 webhook to FastAPI to persist `users.cv_skills` in **`team12-db`**.
 7. **Matched Opportunity Results:** When the student refreshes their dashboard, **`team12-api-a`/`b`** queries **`team12-search`** (Meilisearch v1.6, `HTTP:7700`) and **`team12-db`** to return ranked **`60/25/15`** matched opportunities.
 
 ### 3.3 Architecture Layers & Security Boundaries
 
-- **Edge & Static UI:** **Amazon CloudFront** caches and serves **Next.js 14** static assets from **`team12-web`** (with **Amazon Route 53** optional; default CloudFront/ALB DNS used if Route 53 is restricted in Learner Lab).
+- **Edge & Static UI:** **`team12-cdn`** (Amazon CloudFront) caches and serves **Next.js 14** static assets from **`team12-web`** (with **Amazon Route 53** optional; default CloudFront/ALB DNS used if Route 53 is restricted in Learner Lab).
 - **Custom VPC (`team12-vpc`, `us-east-1a` & `us-east-1b`):**
-  - **Public Subnets (`team12-public-a`, `team12-public-b`):** Host the **Internet Gateway**, **`team12-alb`**, and **NAT Gateway** for private-subnet outbound HTTPS crawls and AWS API calls.
-  - **Private Subnets (`team12-app-a`, `team12-app-b`):** Host **`team12-api-a`** and **`team12-api-b`** (`FastAPI`, `api:8000` across 2 AZs), **`team12-search`** (`Meilisearch v1.6`, `http:7700`), **`team12-crawler`** (`1 task`), and **`team12-db`** (`RDS PostgreSQL 15`, `db:5432`).
-- **Security Controls:** Least-privilege Security Groups restrict `api:8000` to **`team12-alb`** only, `db:5432` to **`team12-api-a`/`b`** and **`team12-crawler`** only, and `http:7700` to **`team12-api-a`/`b`** only. **`team12-cv-uploads`** enforces Block Public Access, a 1-day `incoming/` lifecycle expiration, and a 4-layer anti-recursion guard. Execution uses **`LabRole`** in AWS Academy Learner Lab (and a scoped IAM role in production).
+  - **Public Subnets (`team12-public-a`, `team12-public-b`):** Host the **Internet Gateway**, **`team12-alb`**, and **`team12-nat`** (NAT Gateway) for private-subnet outbound HTTPS crawls and AWS API calls.
+  - **Private Subnets (`team12-app-a`, `team12-app-b`):** Host **`team12-api-a`** and **`team12-api-b`** (`FastAPI`, `api:8000` across 2 AZs), **`team12-search`** (EC2 instance hosting **Meilisearch v1.6** on `http:7700` and the polite **Crawler Worker** routing outbound HTTPS via **`team12-nat`**), and **`team12-db`** (`RDS PostgreSQL 15`, `db:5432`).
+- **Security Controls:** Least-privilege Security Groups restrict `api:8000` to **`team12-alb`** only, `db:5432` to **`team12-api-a`/`b`** and **`team12-search`** only, and `http:7700` to **`team12-api-a`/`b`** only. **`team12-cv-uploads`** enforces Block Public Access, a 1-day `incoming/` lifecycle expiration, and a 4-layer anti-recursion guard; **`team12-logs`** records PII-free summary metrics. Execution uses **`LabRole`** in AWS Academy Learner Lab (and a scoped IAM role in production).
 
 ---
 
